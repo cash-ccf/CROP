@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+
+# 数据与运行产物（体积大，不入库）
+SimplerEnv/dcap/
+SimplerEnv/dcap_clip/
+SimplerEnv/dcap_test/
+SimplerEnv/calib_sigma/
+SimplerEnv/env_limits/
+SimplerEnv/wandb/
+**/videos/
+**/*.mp4
+
+# 日志
+*.log
+
+# 模型权重（放 $ROOT 下，由 README 第 2 步下载）
+/openvla-7b-*/

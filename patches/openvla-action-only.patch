@@ -1,0 +1,63 @@
+diff --git a/openvla/prismatic/extern/hf/modeling_prismatic.py b/openvla/prismatic/extern/hf/modeling_prismatic.py
+index b610443..b1ffbb1 100644
+--- a/openvla/prismatic/extern/hf/modeling_prismatic.py
++++ b/openvla/prismatic/extern/hf/modeling_prismatic.py
+@@ -781,8 +781,23 @@ class OpenVLAForActionPredictionWithValueHead(PrismaticForConditionalGeneration)
+             pixel_values: torch.FloatTensor,
+             unnorm_key: str,
+             do_sample: bool = True,
++            action_only: bool = False,
+             **kwargs
+     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
++        """With action_only=True only action tokens are produced; values and logprobs are not computed (both None).
++
++        Use case: CROP labelling only needs `action`, and callers write `_, action, _ = ...`, so
++        values (value head) and logprobs (PPO importance ratio) would be discarded anyway. We therefore do
++        not pass `output_hidden_states` / `output_logits` to generate, saving two memory blocks:
++          - `output.hidden_states`: HF keeps hidden states of **7 generation steps x all 33 layers**,
++            with step 0 (prefill) as `[B, L, d]` dominating, about **520 MB** at B=7;
++          - `output.logits`: stores a **view** of `outputs.logits[:, -1, :]`, pinning the entire
++            `[B, L, vocab]` **fp32** tensor until generation ends, about **250 MB** at B=7 (on this
++            machine `modeling_llama.py` calls `logits = logits.float()`).
++        The total is about **0.77 GB @B=7**, and the copy cost of `logits.float()` is saved. Tokens are
++        bit-identical since greedy decoding only uses argmax and `AllowedTokensLogitsProcessor` still
++        applies (it acts on logits, independent of retention). Training keeps `action_only=False`.
++        """
+ 
+         batch_size = input_ids.shape[0]
+         action_len = self.get_action_dim(unnorm_key)
+@@ -795,23 +810,30 @@ class OpenVLAForActionPredictionWithValueHead(PrismaticForConditionalGeneration)
+         assert torch.all(attention_mask[:, -1] == 1)
+ 
+         # Run VLA inference
+-        output = self.generate(
+-            input_ids,
++        # with action_only=True we omit these two flags: saves 0.77GB and the logits.float() copy (see docstring)
++        gen_kwargs = dict(
++            input_ids=input_ids,
+             attention_mask=attention_mask,
+             pixel_values=pixel_values,
+             max_new_tokens=action_len,
+             return_dict_in_generate=True,
+-            output_hidden_states=True,
+-            output_logits=True,
+             logits_processor=LogitsProcessorList([AllowedTokensLogitsProcessor()]),
+             do_sample=do_sample,
+             **kwargs
+         )
++        if not action_only:
++            gen_kwargs["output_hidden_states"] = True
++            gen_kwargs["output_logits"] = True
++        output = self.generate(**gen_kwargs)
+         generated_ids = output.sequences[:, -action_len: ] # [B, action_len]
+ 
+         # check valid action
+         assert torch.all(generated_ids >= 32000 - 256) and torch.all(generated_ids < 32000)
+ 
++        # lightweight path: no values/logprobs, return directly (tokens are bit-identical to the full path)
++        if action_only:
++            return None, generated_ids, None
++
+         # logits
+         logits_tensor = torch.stack(output.logits, dim=1) # [B, action_len, vocab_size + 64]
+         logits_tensor = logits_tensor[:, :, 32000 - 256 : 32000] # [B, action_len, 256]
